@@ -53,6 +53,7 @@ pip install -r requirements.txt
 - `api_preset`：云端预设，选中后自动套用地址与模型，覆盖 `api_base` / `api_model` / `api_mode`。内置 `nb3`（Nano Banana 3 / API易）、`seedream-4`（火山方舟，尺寸 2048×2048）、`gpt-image-1`（OpenAI）；选「自定义」才用手填值。Seedream 和 GPT 需要你自己有对应平台的 key。
 - `comfy_url` / `comfy_workflow`：`backend=comfy` 时生效。工作流要用 ComfyUI 的「保存(API 格式)」导出，插件会自动把提示词写进第一个 `CLIPTextEncode`，参考图上传后回填到 `LoadImage`。
 - `comfy_prompt_node` / `comfy_image_node`：可选，按 `节点id:字段`（如 `6:text`）指定提示词或参考图节点；留空自动识别。
+- `comfy_scene_node`：景点实景图写进哪个节点，通常接 ControlNet 的 `LoadImage`（如 `10:image`）。场景图和角色图分开投递，互不抢占；配合 SnapRef 这类角色节点时，实景图不会变成第二个角色。`comfy_image_node` 支持逗号写多个节点，SnapRef 那种列表输入可以一次接多张视图。
 - `comfy_timeout`：本地出图超时，默认 300 秒，显卡慢就往大调。
 - `legacy_state_path`：可选，兼容旧版 `vacation-state.json`，首次加载且本地没有进行中旅行时会导入。
 - `caption_llm`：卡背文案是否交给 AstrBot 当前的对话模型来写，默认开。没有可用模型、调用失败或超时都会自动回退到 `caption_template`，不影响出图。
@@ -93,6 +94,7 @@ astrbot_plugin_travel_postcard/
 
 ## 更新记录
 
+- 0.2.6：ComfyUI 后端支持场景图与角色图分行投递（`comfy_scene_node`），可同时接 ControlNet 实景约束与 SnapRef 角色节点；`comfy_image_node` 支持逗号多节点和列表输入；非 ASCII 文件名上传前自动转 ASCII，避免 ComfyUI 百分号编码。
 - 0.2.5：新增出图后端选择（云端 API / 本地 ComfyUI）与云端模型预设（Nano Banana 3、Seedream 4.0、GPT-Image-1）；ComfyUI 走 `/prompt` 提交 API 格式工作流，参考图自动上传并回填 `LoadImage`。
 - 0.2.4：修复有角色参考图时人物偶尔被画成写实照片的问题——有人物时提示词改为插画口径，新增 `art_style` 画风要求（默认二次元插画、明确不写实）。
 - 0.2.3：文案可继承当前会话的人格设定，可选参考最近若干条会话消息（供记忆类插件生效）；同步日记里记录的文案与地点。

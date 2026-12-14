@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import json
 import mimetypes
 import os
@@ -561,6 +562,52 @@ def image_nodes(wf: dict) -> list[str]:
             if isinstance(wf[nid], dict) and "LoadImage" in str(wf[nid].get("class_type", ""))]
 
 
+def upload_name(path: Path) -> str:
+    """ComfyUI 对非 ASCII 文件名会做百分号编码，这里先换成 ASCII 名。"""
+    path = Path(path)
+    name = path.name
+    if name.isascii():
+        return name
+    digest = hashlib.sha1(path.read_bytes()).hexdigest()[:8]
+    return f"travel-{digest}{path.suffix.lower()}"
+
+
+def _target_node_field(wf: dict, spec: str, prefer: tuple[str, ...] = ("image", "images")) -> tuple[dict, str]:
+    """把 "节点id:字段" 解析成 (节点, 输入名)；字段留空时按 prefer 猜。"""
+    nid, field = _split_node_ref(spec)
+    node = wf.get(nid)
+    if not isinstance(node, dict):
+        raise RuntimeError(f"工作流里没有节点 {nid}")
+    inputs = node.setdefault("inputs", {})
+    if not field:
+        for cand in prefer:
+            if cand in inputs:
+                field = cand
+                break
+        if not field:
+            field = prefer[0]
+    return node, field
+
+
+def assign_images(wf: dict, plan: list[tuple[str, str]]) -> None:
+    """把 (文件名, 节点spec) 写回工作流；同一节点多张图时写成列表。"""
+    grouped: dict[str, list[str]] = {}
+    for name, spec in plan:
+        grouped.setdefault(spec, []).append(name)
+    for spec, names in grouped.items():
+        node, field = _target_node_field(wf, spec)
+        inputs = node["inputs"]
+        if len(names) > 1:
+            if not isinstance(inputs.get(field), list):
+                raise RuntimeError(
+                    f"节点 {_split_node_ref(spec)[0]} 的 {field} 只能放一张图，"
+                    "多张参考图请用逗号指定不同节点，例如 10:image,11:image"
+                )
+            inputs[field] = names
+        else:
+            inputs[field] = names[0] if not isinstance(inputs.get(field), list) else names
+
+
 async def comfy_generate(
     comfy_url: str,
     workflow_path: Path,
@@ -570,8 +617,16 @@ async def comfy_generate(
     timeout: float = 300.0,
     prompt_node: str = "",
     image_node: str = "",
+    scene_node: str = "",
+    scene_ref: Path | None = None,
+    char_refs: list[Path] | None = None,
 ) -> bytes:
-    """提交到本地 ComfyUI 出图。参考图会先上传到 ComfyUI 的 input 目录。"""
+    """提交到本地 ComfyUI 出图。参考图会先上传到 ComfyUI 的 input 目录。
+
+    scene_ref / char_refs 分开传时，前者进 scene_node（常接 ControlNet），
+    后者进 image_node（常接 SnapRef 之类的角色节点）。只传 refs 时按旧逻辑
+    依次塞进 LoadImage 节点。
+    """
     try:
         import aiohttp
     except Exception as e:  # pragma: no cover
@@ -583,16 +638,59 @@ async def comfy_generate(
     wf = load_workflow(workflow_path)
     inject_prompt(wf, prompt, prompt_node)
 
-    refs = [Path(p) for p in (refs or []) if p and Path(p).exists()]
-    nodes = [image_node] if str(image_node or "").strip() else image_nodes(wf)
-    if refs and not nodes:
-        raise RuntimeError("工作流里没有 LoadImage 节点，无法带角色参考图")
+    legacy = [Path(p) for p in (refs or []) if p and Path(p).exists()]
+    scene_path = Path(scene_ref) if scene_ref and Path(scene_ref).exists() else None
+    chars = [Path(p) for p in (char_refs or []) if p and Path(p).exists()]
+    if not scene_path and not chars and legacy:
+        scene_path, chars = legacy[0], legacy[1:]
+
+    explicit = [t.strip() for t in str(image_node or "").split(",") if t.strip()]
+    used = {_split_node_ref(t)[0] for t in explicit}
+    if scene_node:
+        used.add(_split_node_ref(scene_node)[0])
+    free = [nid for nid in image_nodes(wf) if nid not in used]
+
+    plan: list[tuple[Path, str]] = []
+    if scene_path:
+        spec = str(scene_node or "").strip()
+        if not spec:
+            if not free:
+                raise RuntimeError("工作流里没有空闲的 LoadImage 节点放场景图，请填 comfy_scene_node")
+            spec = free.pop(0)
+        plan.append((scene_path, spec))
+    if chars:
+        if explicit:
+            if len(explicit) < len(chars):
+                # 单个节点如果是列表输入（例如 SnapRef 的 images），可以一次装多张
+                only = explicit[0] if len(explicit) == 1 else ""
+                ok_list = False
+                if only:
+                    nid, field = _split_node_ref(only)
+                    node = wf.get(nid) or {}
+                    inputs = (node.get("inputs") or {}) if isinstance(node, dict) else {}
+                    if field and isinstance(inputs.get(field), list):
+                        ok_list = True
+                if not ok_list:
+                    raise RuntimeError(
+                        f"角色参考图 {len(chars)} 张，但 comfy_image_node 只给了 {len(explicit)} 个位置"
+                    )
+                plan.extend((c, only) for c in chars)
+            else:
+                plan.extend(zip(chars, explicit))
+        else:
+            if len(free) < len(chars):
+                raise RuntimeError(
+                    f"角色参考图 {len(chars)} 张，工作流里只剩 {len(free)} 个 LoadImage 节点，"
+                    "请用 comfy_image_node 指定角色节点"
+                )
+            plan.extend(zip(chars, free[: len(chars)]))
 
     upload_timeout = aiohttp.ClientTimeout(total=max(60.0, min(timeout, 300.0)))
     async with aiohttp.ClientSession(timeout=upload_timeout) as session:
-        for ref, nid in zip(refs, nodes):
+        done: list[tuple[str, str]] = []
+        for ref, spec in plan:
             form = aiohttp.FormData()
-            form.add_field("image", ref.read_bytes(), filename=ref.name,
+            form.add_field("image", ref.read_bytes(), filename=upload_name(ref),
                            content_type=_mime_for(ref))
             form.add_field("overwrite", "true")
             async with session.post(f"{base}/upload/image", data=form) as resp:
@@ -603,9 +701,10 @@ async def comfy_generate(
                     info = json.loads(text)
                 except Exception:
                     raise RuntimeError(f"ComfyUI 上传参考图返回非 JSON: {text[:200]}")
-            name = info.get("name") or ref.name
+            name = info.get("name") or upload_name(ref)
             sub = info.get("subfolder") or ""
-            wf[nid].setdefault("inputs", {})["image"] = f"{sub}/{name}" if sub else name
+            done.append((f"{sub}/{name}" if sub else name, spec))
+        assign_images(wf, done)
 
         payload = {"prompt": wf, "client_id": f"travel-postcard-{int(time.time())}"}
         async with session.post(f"{base}/prompt", json=payload) as resp:

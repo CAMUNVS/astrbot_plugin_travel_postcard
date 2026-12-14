@@ -676,11 +676,13 @@ class TravelPostcardPlugin(Star):
                 comfy_url=str(self._cfg("comfy_url", "http://127.0.0.1:8188")),
                 workflow_path=core.resolve_path(str(self._cfg("comfy_workflow", "")), self.plugin_dir),
                 prompt=prompt,
-                refs=refs,
                 out_path=raw_path,
                 timeout=float(self._cfg("comfy_timeout", 300)),
                 prompt_node=str(self._cfg("comfy_prompt_node", "") or ""),
                 image_node=str(self._cfg("comfy_image_node", "") or ""),
+                scene_node=str(self._cfg("comfy_scene_node", "") or ""),
+                scene_ref=scene,
+                char_refs=[Path(char)] if char else [],
             )
         else:
             preset = core.resolve_preset(str(self._cfg("api_preset", "") or ""))

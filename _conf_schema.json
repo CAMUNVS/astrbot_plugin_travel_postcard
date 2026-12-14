@@ -387,11 +387,17 @@
     "default": "",
     "hint": "留空自动找第一个 CLIPTextEncode；多个时写 节点id:字段，例如 6:text。"
   },
+  "comfy_scene_node": {
+    "type": "string",
+    "description": "场景参考图节点（可留空）",
+    "default": "",
+    "hint": "景点实景图放进这个节点，通常接 ControlNet 的 LoadImage，例如 10:image。留空则自动用第一个空闲的 LoadImage。"
+  },
   "comfy_image_node": {
     "type": "string",
     "description": "参考图节点（可留空）",
     "default": "",
-    "hint": "留空自动用所有 LoadImage 节点；想指定就写节点 id。"
+    "hint": "角色参考图放这里，例如 20:image；SnapRef 之类支持多图的节点可以用逗号写多个，例如 20:image1,21:image2。留空则用场景节点以外的 LoadImage。"
   },
   "comfy_timeout": {
     "type": "int",
