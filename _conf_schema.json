@@ -182,7 +182,31 @@
     "type": "text",
     "description": "明信片文案模板",
     "default": "今天在{place}，把这一天的风和光寄给你。",
-    "hint": "支持 {place} 占位符。"
+    "hint": "支持 {place} 占位符。LLM 文案不可用时会回退到这里。"
+  },
+  "caption_llm": {
+    "type": "bool",
+    "description": "文案交给大模型写",
+    "default": true,
+    "hint": "打开后用 AstrBot 当前对话模型按地点写一两句；模型没配置或超时自动回退到模板。"
+  },
+  "caption_llm_system": {
+    "type": "text",
+    "description": "文案系统提示词",
+    "default": "你在扮演一位旅行中的角色，给朋友写明信片。只输出一到两句中文正文，不加引号、不加署名、不用表情符号。",
+    "hint": "留空则用默认。"
+  },
+  "caption_llm_prompt": {
+    "type": "text",
+    "description": "文案生成请求模板",
+    "default": "地点：{place}\n旅行第 {day} 天\n角色：{who}\n请写这张明信片的正文。",
+    "hint": "支持 {place} {day} {who} 占位符。"
+  },
+  "caption_llm_timeout": {
+    "type": "int",
+    "description": "文案模型超时（秒）",
+    "default": 20,
+    "hint": "超时就回退模板，不影响出图。"
   },
   "api_mode": {
     "type": "string",

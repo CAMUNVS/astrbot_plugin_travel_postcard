@@ -644,7 +644,11 @@ def pick_style(place, hint="", date=""):
 def render(photo_path, place, date, text, sign, style_id, outdir):
     photo = Image.open(photo_path).convert("RGB")
     size = card_size(photo)
-    st = STYLES[style_id]
+    st = STYLES.get(style_id)
+    if st is None:
+        print(f"[frame] 未知样式 {style_id!r}，已回退到 cream", file=sys.stderr)
+        style_id = "cream"
+        st = STYLES["cream"]
     # 卡面标题只放地名，压掉换行并限长，避免长文本把版式顶破
     place = " ".join(str(place or "").split())[:16] or "旅行"
     text = str(text or "")[:180]
@@ -726,7 +730,8 @@ def main():
     else:
         sid = pick_style(a.place, "", a.date) if a.auto else a.style
         out = render(a.photo, a.place, a.date, a.text, a.sign, sid, a.outdir)
-        print(json.dumps({"style": sid, "name": STYLES[sid]["name"], "dir": str(out),
+        used = out.name if out.name in STYLES else "cream"
+        print(json.dumps({"style": used, "name": STYLES[used]["name"], "dir": str(out),
                           "auto": bool(a.auto)}, ensure_ascii=False))
 
 

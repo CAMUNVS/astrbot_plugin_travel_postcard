@@ -72,6 +72,9 @@ class TravelPostcardPlugin(Star):
         self._time_warned = False
         self._bad_post_time_warned = False
         self._last_error_at = 0.0
+        # 同一天同一张卡的文案只生成一次（自动寄片和命令都会用到）
+        self._caption_cache: dict[str, str] = {}
+        self._caption_warned = False
 
     # ------------------------------------------------------------ 生命周期
 
@@ -285,6 +288,69 @@ class TravelPostcardPlugin(Star):
         last[key] = time.time()
         state["last_manual"] = last
 
+    # ------------------------------------------------------------ 文案
+
+    def _caption_template(self) -> str:
+        return str(self._cfg("caption_template", core.CAPTION_TEMPLATE))
+
+    async def _llm_caption(self, place: str, day: int) -> str:
+        """让 AstrBot 当前对话模型写正文；任何异常都返回空串走模板。"""
+        if not self._cfg_bool("caption_llm", True):
+            return ""
+        try:
+            provider = self.context.get_using_provider()
+        except Exception:
+            provider = None
+        if provider is None:
+            if not self._caption_warned:
+                self._caption_warned = True
+                self.logger.warning("没有可用的对话模型，明信片文案回退模板；在 WebUI 配好模型后自动生效")
+            return ""
+        system = str(self._cfg("caption_llm_system", "") or "").strip() or (
+            "你在扮演一位旅行中的角色，给朋友写明信片。只输出一到两句中文正文，"
+            "不加引号、不加署名、不用表情符号。"
+        )
+        tpl = str(self._cfg(
+            "caption_llm_prompt",
+            "地点：{place}\n旅行第 {day} 天\n角色：{who}\n请写这张明信片的正文。",
+        ))
+        who = str(self._cfg("who", "") or "").strip() or "旅行者"
+        try:
+            prompt = tpl.format(place=place, day=day, who=who)
+        except Exception:
+            prompt = f"地点：{place}\n请写这张明信片的正文。"
+        timeout = max(5.0, float(self._cfg_int("caption_llm_timeout", 20)))
+        try:
+            resp = await asyncio.wait_for(
+                provider.text_chat(prompt=prompt, system_prompt=system, contexts=[]),
+                timeout=timeout,
+            )
+            text = str(getattr(resp, "completion_text", "") or "").strip()
+        except Exception as e:
+            why = f"超时 {timeout:.0f}s" if isinstance(e, asyncio.TimeoutError) else self._safe_error(e)
+            self.logger.warning("文案模型调用失败，回退模板：%s", why)
+            return ""
+        text = re.sub(r"[\r\n]+", " ", text).strip().strip("\"'“”「」『』")
+        text = re.sub(r"^\s*(明信片|正文)\s*[:：]\s*", "", text)
+        if len(text) > 120:
+            text = text[:120].rstrip("，。、 ") + "。"
+        return text
+
+    async def _caption(self, place: str, day: int) -> str:
+        key = f"{self._today().isoformat()}|{place}|{day}"
+        cached = self._caption_cache.get(key)
+        if cached:
+            return cached
+        text = ""
+        try:
+            text = await self._llm_caption(place, day)
+        except Exception:
+            text = ""
+        if not text:
+            text = core.caption_for(place, self._caption_template())
+        self._caption_cache[key] = text
+        return text
+
     # ------------------------------------------------------------ 命令：/旅游
 
     @filter.command("旅游")
@@ -298,8 +364,13 @@ class TravelPostcardPlugin(Star):
             return
 
         raw = (event.message_str or "").strip()
-        rest = re.sub(r"^/?\s*旅游", "", raw).strip()
+        if "旅游" in raw:
+            rest = raw.split("旅游", 1)[1]
+        else:
+            rest = re.sub(r"^/?\s*旅游", "", raw)
+        rest = rest.strip().lstrip("：:").strip()
         tokens = [x for x in re.split(r"[\s，,]+", rest) if x]
+        self.logger.info("travel 解析 raw=%r tokens=%r", raw, tokens)
         state = self._load_state()
 
         if not tokens:
@@ -423,7 +494,11 @@ class TravelPostcardPlugin(Star):
             return
 
         raw = (event.message_str or "").strip()
-        place_arg = re.sub(r"^/?\s*明信片", "", raw).strip()
+        if "明信片" in raw:
+            place_arg = raw.split("明信片", 1)[1].strip()
+        else:
+            place_arg = re.sub(r"^/?\s*明信片", "", raw).strip()
+        self.logger.info("明信片 解析 raw=%r place=%r", raw, place_arg)
         state = self._load_state()
         today = self._today()
         day = core.day_index(int(state.get("start_day", 0)), today) if state.get("active") else 1
@@ -454,7 +529,7 @@ class TravelPostcardPlugin(Star):
             yield event.plain_result(f"明信片生成失败：{self._safe_error(e)}")
             return
 
-        caption = core.caption_for(place, str(self._cfg("caption_template", core.CAPTION_TEMPLATE)))
+        caption = await self._caption(place, day)
         if state.get("active"):
             caption = f"第 {day}/{int(state.get('days', 14))} 天 · {place}\n{caption}"
         self._record_cost(event, state)
@@ -543,7 +618,7 @@ class TravelPostcardPlugin(Star):
             out_path=raw_path,
         )
 
-        text = core.caption_for(place, str(self._cfg("caption_template", core.CAPTION_TEMPLATE)))
+        text = await self._caption(place, day)
         if not self._cfg_bool("pack", True):
             return raw_path
         style = str(self._cfg("style", "auto") or "auto").strip()
@@ -670,7 +745,7 @@ class TravelPostcardPlugin(Star):
             state["pending"] = {"day": today.toordinal(), "path": str(path), "place": place}
             self._save_state(state)
 
-        caption = core.caption_for(place, str(self._cfg("caption_template", core.CAPTION_TEMPLATE)))
+        caption = await self._caption(place, day)
         message = f"第 {day}/{days} 天 · {place}\n{caption}"
         try:
             chain = MessageChain().message(message).file_image(str(path))

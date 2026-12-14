@@ -49,6 +49,10 @@ pip install -r requirements.txt
 - `style`：卡面样式，默认 `auto`；也可指定 `cream`、`ba-navy`、`kraft-sage`、`minimal` 等 `frame.py` 里的样式 id。
 - `request_timeout` / `pack_timeout`：出图与包装超时，默认 180 / 90 秒。
 - `legacy_state_path`：可选，兼容旧版 `vacation-state.json`，首次加载且本地没有进行中旅行时会导入。
+- `caption_llm`：卡背文案是否交给 AstrBot 当前的对话模型来写，默认开。没有可用模型、调用失败或超时都会自动回退到 `caption_template`，不影响出图。
+- `caption_llm_system` / `caption_llm_prompt`：文案的系统提示词与请求模板，后者支持 `{place}`、`{day}`、`{who}`。
+- `caption_llm_timeout`：文案模型超时秒数，默认 20。同一天同一张卡的文案只生成一次，自动寄片和手动命令共用。
+- `caption_template`：模板文案，也是 LLM 不可用时的回退内容，支持 `{place}`。
 
 ## 目录
 
@@ -77,3 +81,9 @@ astrbot_plugin_travel_postcard/
 - 机器人自己发的消息不会触发插件；测试请用另一个账号发命令。
 - 字体使用 LXGW WenKai 的 OFL 子集，许可证见 `fonts/FONT-LICENSE.txt`。
 - 生图 API 的 key 只放在本机 AstrBot 配置里，不要写进插件源码或提交到仓库。
+
+## 更新记录
+
+- 0.2.2：卡背文案可选由对话模型生成（`caption_llm`，失败自动回退模板）；命令解析兼容消息文本前缀的身份标记；未知卡面样式回退到 `cream` 而不是报错。
+- 0.2.1：修字体、费用闸门与地名注入等缺陷，补时区与磁盘清理。
+- 0.2.0：公开发布版，默认不含角色名与群限制。
