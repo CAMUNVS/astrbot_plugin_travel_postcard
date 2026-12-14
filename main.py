@@ -38,6 +38,14 @@ if str(_PLUGIN_DIR) not in sys.path:
 
 import postcard_core as core  # noqa: E402
 
+# 热重载时 sys.modules 里可能还留着旧版 postcard_core，强制从磁盘重载一次
+import importlib  # noqa: E402
+
+try:
+    core = importlib.reload(core)
+except Exception:  # pragma: no cover
+    pass
+
 
 def _get_data_root() -> Path:
     try:
