@@ -95,6 +95,7 @@ astrbot_plugin_travel_postcard/
 
 ## 更新记录
 
+- 0.2.8：发布到插件市场的首个 ComfyUI 版本；补充描述、修正版本号重复。
 - 0.2.7：本地 ComfyUI 支持挂自定义 LoRA（`comfy_loras`，可带强度、可多条），自动串进底模之后的模型链，工作流原有 LoRA 不受影响。
 - 0.2.6：ComfyUI 后端支持场景图与角色图分行投递（`comfy_scene_node`），可同时接 ControlNet 实景约束与 SnapRef 角色节点；`comfy_image_node` 支持逗号多节点和列表输入；非 ASCII 文件名上传前自动转 ASCII，避免 ComfyUI 百分号编码。
 - 0.2.5：新增出图后端选择（云端 API / 本地 ComfyUI）与云端模型预设（Nano Banana 3、Seedream 4.0、GPT-Image-1）；ComfyUI 走 `/prompt` 提交 API 格式工作流，参考图自动上传并回填 `LoadImage`。
