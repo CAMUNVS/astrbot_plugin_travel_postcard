@@ -42,6 +42,12 @@ pip install -r requirements.txt
 - `ref_dir`：景点参考图目录，默认 `ref-images`；可选，把自己拍的/有授权的景点图放进去，文件名与地点名尽量一致。
 - `allowed_group_ids`：留空不限制；填群号则只在这些群响应，私聊不受限制。
 - `target_umo`：固定自动寄片的目标会话；留空则发到 `/旅游 开始` 所在会话。
+- `timezone`：默认 `Asia/Shanghai`。Docker 里宿主机大多是 UTC，不填会差 8 小时。
+- `user_cooldown` / `daily_limit` / `global_daily_limit`：手动寄片的冷却（默认 600 秒）、单会话每日上限（默认 3 张）、全站每日上限（默认 30 张），防止刷图烧钱。
+- `daily_fail_limit`：自动寄片每天最多尝试几次（默认 5），失败按 1/5/15 分钟退避；图生成成功后发送失败只重发，不会重复调用付费接口。
+- `keep_days` / `keep_cards`：卡片保留天数（默认 30 天）与最大数量（默认 200 张），启动和寄片后自动清理。
+- `style`：卡面样式，默认 `auto`；也可指定 `cream`、`ba-navy`、`kraft-sage`、`minimal` 等 `frame.py` 里的样式 id。
+- `request_timeout` / `pack_timeout`：出图与包装超时，默认 180 / 90 秒。
 - `legacy_state_path`：可选，兼容旧版 `vacation-state.json`，首次加载且本地没有进行中旅行时会导入。
 
 ## 目录

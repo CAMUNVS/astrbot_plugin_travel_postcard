@@ -22,11 +22,53 @@
     "description": "默认旅行天数",
     "default": 14
   },
+  "timezone": {
+    "type": "string",
+    "description": "时区",
+    "default": "Asia/Shanghai",
+    "hint": "用于判断“今天”和 post_time。Docker 里宿主机通常是 UTC，务必填 Asia/Shanghai 之类的 IANA 时区名。"
+  },
   "post_time": {
     "type": "string",
     "description": "每天寄片时间",
     "default": "21:30",
-    "hint": "24 小时制 HH:MM，例如 21:30。"
+    "hint": "24 小时制 HH:MM，例如 21:30；填错时自动寄片会关闭并在日志里提示一次。"
+  },
+  "user_cooldown": {
+    "type": "int",
+    "description": "手动 /明信片 冷却（秒）",
+    "default": 600,
+    "hint": "同一个会话两次手动寄片的最小间隔，0 表示不限制。"
+  },
+  "daily_limit": {
+    "type": "int",
+    "description": "每个会话每天手动上限（张）",
+    "default": 3,
+    "hint": "防止刷图烧钱；0 表示不限制。"
+  },
+  "global_daily_limit": {
+    "type": "int",
+    "description": "全站每天手动上限（张）",
+    "default": 30,
+    "hint": "所有群加起来的每日手动上限；0 表示不限制。"
+  },
+  "daily_fail_limit": {
+    "type": "int",
+    "description": "自动寄片每日最多尝试次数",
+    "default": 5,
+    "hint": "发送失败会指数退避重试，超过这个次数当天不再尝试。"
+  },
+  "keep_days": {
+    "type": "int",
+    "description": "明信片保留天数",
+    "default": 30,
+    "hint": "超过天数的卡片目录会在启动和寄片后清理；0 表示不按时间清理。"
+  },
+  "keep_cards": {
+    "type": "int",
+    "description": "最多保留卡片数",
+    "default": 200,
+    "hint": "单张卡约 10-20MB，按数量兜底清理；0 表示不按数量清理。"
   },
   "target_umo": {
     "type": "string",
@@ -211,7 +253,7 @@
   "request_timeout": {
     "type": "int",
     "description": "生图超时（秒）",
-    "default": 360
+    "default": 180
   },
   "pack": {
     "type": "bool",
@@ -233,7 +275,13 @@
   "pack_timeout": {
     "type": "int",
     "description": "包装超时（秒）",
-    "default": 120
+    "default": 90
+  },
+  "style": {
+    "type": "string",
+    "description": "卡面样式",
+    "default": "auto",
+    "hint": "auto 按地点和日期随机挑一款；也可以填 frame.py 里的样式 id（如 cream、ba-navy、kraft-sage、minimal）。"
   },
   "legacy_state_path": {
     "type": "string",

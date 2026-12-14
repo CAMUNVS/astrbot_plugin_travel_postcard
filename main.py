@@ -1,11 +1,12 @@
 """AstrBot 插件：/旅游 + /明信片。
 
 设计要点：
-- 不设管理员权限，群内直接可用（群号在白名单配置里）。
+- 群号白名单可选，留空则不限制群。
 - /旅游 开始、状态、改天数、结束；旅行中每天定时寄出一张明信片。
 - /明信片 [地点] 手动生成；旅行中不带地点时用当前站。
 - 出图走 API易 Nano Banana 3（Gemini 原生接口），也可切 OpenAI 兼容接口。
 - 正反面包装复用 frame.py 和字体。
+- 出图是要花钱的：手动有冷却和每日上限，自动寄片失败不重复出图。
 """
 
 from __future__ import annotations
@@ -13,9 +14,10 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import shutil
 import sys
 import time
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +25,11 @@ from astrbot.api import logger
 from astrbot.api.event import AstrMessageEvent, MessageChain, filter
 import astrbot.api.message_components as Comp
 from astrbot.api.star import Context, Star
+
+try:
+    from zoneinfo import ZoneInfo
+except Exception:  # pragma: no cover
+    ZoneInfo = None  # type: ignore
 
 # 让同目录的 postcard_core 可导入（插件以单文件模块方式加载时也能用）
 _PLUGIN_DIR = Path(__file__).resolve().parent
@@ -59,7 +66,11 @@ class TravelPostcardPlugin(Star):
         self.cards_dir = self.data_dir / "cards"
         self.cards_dir.mkdir(parents=True, exist_ok=True)
         self._task: asyncio.Task | None = None
-        self._lock = asyncio.Lock()
+        # 不同会话/用户可以并行出图，用信号量限制总并发，避免一个长请求卡死所有人
+        self._sem = asyncio.Semaphore(2)
+        self._inflight: set[str] = set()
+        self._time_warned = False
+        self._bad_post_time_warned = False
         self._last_error_at = 0.0
 
     # ------------------------------------------------------------ 生命周期
@@ -67,6 +78,8 @@ class TravelPostcardPlugin(Star):
     async def initialize(self) -> None:
         self._ensure_state()
         self._import_legacy_if_any()
+        self._validate_post_time()
+        self._cleanup_cards()
         if self._task is None or self._task.done():
             self._task = asyncio.create_task(self._scheduler())
 
@@ -88,6 +101,12 @@ class TravelPostcardPlugin(Star):
             value = default
         return default if value is None else value
 
+    def _cfg_int(self, key: str, default: int) -> int:
+        try:
+            return int(self._cfg(key, default))
+        except Exception:
+            return default
+
     def _cfg_bool(self, key: str, default: bool) -> bool:
         v = self._cfg(key, default)
         if isinstance(v, str):
@@ -97,11 +116,59 @@ class TravelPostcardPlugin(Star):
     def _enabled(self) -> bool:
         return self._cfg_bool("enabled", True)
 
+    # ------------------------------------------------------------ 时间（可配时区）
+
+    def _tz(self):
+        name = str(self._cfg("timezone", "Asia/Shanghai") or "").strip() or "Asia/Shanghai"
+        if ZoneInfo is None:
+            return None
+        try:
+            return ZoneInfo(name)
+        except Exception:
+            if not self._time_warned:
+                self._time_warned = True
+                self.logger.warning("时区 %s 无效，改用宿主机本地时区；请在配置里填如 Asia/Shanghai", name)
+            return None
+
+    def _now(self) -> datetime:
+        tz = self._tz()
+        return datetime.now(tz) if tz else datetime.now()
+
+    def _today(self) -> date:
+        return self._now().date()
+
+    def _post_time(self, state: dict | None = None) -> str:
+        if state:
+            v = str(state.get("post_time") or "").strip()
+            if v:
+                return v
+        return str(self._cfg("post_time", "21:30")).strip() or "21:30"
+
+    @staticmethod
+    def _parse_post_time(value: str):
+        """支持 21:30 / 2130 / 21：30；非法返回 None。"""
+        text = str(value or "").strip().replace("：", ":")
+        m = re.fullmatch(r"(\d{1,2}):?(\d{2})", text)
+        if not m:
+            return None
+        h, mi = int(m.group(1)), int(m.group(2))
+        if not (0 <= h <= 23 and 0 <= mi <= 59):
+            return None
+        return (h, mi)
+
+    def _validate_post_time(self) -> bool:
+        value = self._post_time(None)
+        if self._parse_post_time(value) is None:
+            if not self._bad_post_time_warned:
+                self._bad_post_time_warned = True
+                self.logger.error("post_time 配置非法（%s），自动寄片已停用；请填 21:30 这样的格式", value)
+            return False
+        return True
+
+    # ------------------------------------------------------------ 权限
+
     def _allowed(self, event: AstrMessageEvent) -> bool:
-        allowed = core.as_list(
-            self._cfg("allowed_group_ids", ["请填写群号"]),
-            ["请填写群号"],
-        )
+        allowed = core.as_list(self._cfg("allowed_group_ids", []), [])
         allowed = [str(x).strip() for x in allowed if str(x).strip()]
         if not allowed:
             return True
@@ -113,39 +180,48 @@ class TravelPostcardPlugin(Star):
             return True  # 私聊不拦
         return str(gid).strip() in allowed
 
-    def _post_time(self, state: dict | None = None) -> str:
-        if state:
-            v = str(state.get("post_time") or "").strip()
-            if v:
-                return v
-        return str(self._cfg("post_time", "21:30")).strip() or "21:30"
+    @staticmethod
+    def _umo_of(event: AstrMessageEvent) -> str:
+        return str(getattr(event, "unified_msg_origin", "") or "").strip()
+
+    def _check_owner(self, event: AstrMessageEvent, state: dict) -> str:
+        """结束/改天数只允许发起旅行的会话操作，避免别的群掐断行程。"""
+        owner = str(state.get("umo") or "").strip()
+        here = self._umo_of(event)
+        if owner and here and owner != here:
+            return "这次旅行是在别的会话开始的，请回那个会话操作，或在这里 /旅游 开始 新行程。"
+        return ""
 
     # ------------------------------------------------------------ 状态
+
+    def _default_state(self) -> dict:
+        return {
+            "active": False,
+            "start_day": 0,
+            "days": self._cfg_int("default_days", 14),
+            "last_post_day": 0,
+            "stops": core.parse_stops(self._cfg("stops", core.DEFAULT_STOPS)),
+            "umo": "",
+            "place_cursor": 0,
+        }
 
     def _ensure_state(self) -> dict:
         state = core.load_json(self.state_path, None)
         if not isinstance(state, dict):
-            state = {
-                "active": False,
-                "start_day": 0,
-                "days": int(self._cfg("default_days", 14)),
-                "last_post_day": 0,
-                "stops": core.parse_stops(self._cfg("stops", core.DEFAULT_STOPS)),
-                "umo": "",
-                "place_cursor": 0,
-            }
+            state = self._default_state()
         state.setdefault("stops", core.parse_stops(self._cfg("stops", core.DEFAULT_STOPS)))
-        state.setdefault("days", int(self._cfg("default_days", 14)))
+        state.setdefault("days", self._cfg_int("default_days", 14))
         state.setdefault("last_post_day", 0)
         state.setdefault("place_cursor", 0)
         state.setdefault("umo", "")
         state.setdefault("active", False)
         state.setdefault("start_day", 0)
+        state.setdefault("usage", {})
+        state.setdefault("pending", {})
         return state
 
     def _load_state(self) -> dict:
-        state = self._ensure_state()
-        return state
+        return self._ensure_state()
 
     def _save_state(self, state: dict) -> None:
         core.save_json(self.state_path, state)
@@ -165,6 +241,49 @@ class TravelPostcardPlugin(Star):
         if imported:
             self._save_state(imported)
             self.logger.info("已从 %s 导入旅行状态", legacy)
+
+    # ------------------------------------------------------------ 费用闸门
+
+    def _usage_today(self, state: dict) -> dict:
+        usage = state.get("usage")
+        if not isinstance(usage, dict):
+            usage = {}
+        today = self._today().toordinal()
+        if int(usage.get("day", 0) or 0) != today:
+            usage = {"day": today, "total": 0, "users": {}}
+        usage.setdefault("total", 0)
+        usage.setdefault("users", {})
+        state["usage"] = usage
+        return usage
+
+    def _cost_block_reason(self, event: AstrMessageEvent, state: dict) -> str:
+        """手动寄片前的冷却/额度检查，返回拒绝理由，空串表示放行。"""
+        cooldown = max(0, self._cfg_int("user_cooldown", 600))
+        daily_limit = self._cfg_int("daily_limit", 3)
+        global_limit = self._cfg_int("global_daily_limit", 30)
+        usage = self._usage_today(state)
+        key = self._umo_of(event) or "private"
+        if cooldown:
+            last = float((state.get("last_manual") or {}).get(key, 0) or 0)
+            if time.time() - last < cooldown:
+                wait = int(cooldown - (time.time() - last))
+                return f"刚寄过啦，{wait} 秒后再来。"
+        if daily_limit > 0 and int(usage["users"].get(key, 0)) >= daily_limit:
+            return f"今天这个会话的手动额度（{daily_limit} 张）用完了，明天再来。"
+        if global_limit > 0 and int(usage.get("total", 0)) >= global_limit:
+            return f"今天全站明信片额度（{global_limit} 张）已经用完了。"
+        return ""
+
+    def _record_cost(self, event: AstrMessageEvent, state: dict) -> None:
+        usage = self._usage_today(state)
+        key = self._umo_of(event) or "private"
+        usage["total"] = int(usage.get("total", 0)) + 1
+        usage["users"][key] = int(usage["users"].get(key, 0)) + 1
+        last = state.get("last_manual")
+        if not isinstance(last, dict):
+            last = {}
+        last[key] = time.time()
+        state["last_manual"] = last
 
     # ------------------------------------------------------------ 命令：/旅游
 
@@ -201,7 +320,12 @@ class TravelPostcardPlugin(Star):
             if not state.get("active"):
                 yield event.plain_result("当前没有进行中的旅行。")
                 return
+            denied = self._check_owner(event, state)
+            if denied:
+                yield event.plain_result(denied)
+                return
             state["active"] = False
+            state["pending"] = {}
             self._save_state(state)
             yield event.plain_result("旅行已结束，日记和明信片都留在 data 里了。")
         elif action in {"改", "天数", "day", "days"}:
@@ -214,6 +338,10 @@ class TravelPostcardPlugin(Star):
             if not state.get("active"):
                 yield event.plain_result("当前没有旅行，先 /旅游 开始。")
                 return
+            denied = self._check_owner(event, state)
+            if denied:
+                yield event.plain_result(denied)
+                return
             state["days"] = days
             self._save_state(state)
             yield event.plain_result(f"行程天数已改为 {days} 天。")
@@ -223,18 +351,25 @@ class TravelPostcardPlugin(Star):
             yield event.plain_result(self._help_text())
 
     async def _start_trip(self, event: AstrMessageEvent, state: dict, arg: str):
-        days = int(self._cfg("default_days", 14))
+        here = self._umo_of(event)
+        if state.get("active"):
+            owner = str(state.get("umo") or "").strip()
+            if owner and here and owner != here:
+                yield event.plain_result("别的会话正在进行旅行，先让对方 /旅游 结束，或在这里等它结束。")
+                return
+
+        days = self._cfg_int("default_days", 14)
         if arg.strip():
             try:
                 days = max(1, int(re.search(r"\d+", arg).group(0)))
             except Exception:
-                days = int(self._cfg("default_days", 14))
+                days = self._cfg_int("default_days", 14)
 
         stops = core.parse_stops(self._cfg("stops", core.DEFAULT_STOPS))
-        state = core.new_state(stops, days)
+        state = core.new_state(stops, days, self._today())
         state["post_time"] = self._post_time(None)
         target = str(self._cfg("target_umo", "") or "").strip()
-        state["umo"] = target or getattr(event, "unified_msg_origin", "") or ""
+        state["umo"] = target or here
         if not state["umo"]:
             self.logger.warning("没有拿到 unified_msg_origin，自动寄片会找不到群")
         self._save_state(state)
@@ -247,7 +382,8 @@ class TravelPostcardPlugin(Star):
     def _travel_status(self, state: dict) -> str:
         if not state.get("active"):
             return f"当前没有旅行。发送 /旅游 开始 开启默认 {self._cfg('default_days', 14)} 天行程。"
-        day = core.day_index(int(state.get("start_day", 0)))
+        today = self._today()
+        day = core.day_index(int(state.get("start_day", 0)), today)
         days = int(state.get("days", 14))
         stops = core.parse_stops(state.get("stops"))
         stop = core.stop_for_day(stops, day)
@@ -255,7 +391,7 @@ class TravelPostcardPlugin(Star):
         if day > days:
             return f"行程已走完（{days} 天，最后一站：{stops[-1]['name'] if stops else '新西兰'}）。发送 /旅游 结束 收尾。"
         last = int(state.get("last_post_day", 0) or 0)
-        posted = "今天已寄" if last >= date.today().toordinal() else f"今天 {post_time} 寄"
+        posted = "今天已寄" if last >= today.toordinal() else f"今天 {post_time} 寄"
         return (
             f"旅行中：第 {day}/{days} 天，当前站：{stop['name']}。\n"
             f"明信片：{posted}；发送 /明信片 可随时手动寄一张。"
@@ -289,11 +425,14 @@ class TravelPostcardPlugin(Star):
         raw = (event.message_str or "").strip()
         place_arg = re.sub(r"^/?\s*明信片", "", raw).strip()
         state = self._load_state()
-        today = date.today()
+        today = self._today()
         day = core.day_index(int(state.get("start_day", 0)), today) if state.get("active") else 1
 
         if place_arg:
-            place = place_arg
+            ok, place, err = core.sanitize_place(place_arg)
+            if not ok:
+                yield event.plain_result(err)
+                return
         elif state.get("active") and day <= int(state.get("days", 14)):
             place = core.stop_for_day(core.parse_stops(state.get("stops")), day)["name"]
         else:
@@ -302,6 +441,11 @@ class TravelPostcardPlugin(Star):
                 state,
                 today,
             )
+
+        blocked = self._cost_block_reason(event, state)
+        if blocked:
+            yield event.plain_result(blocked)
+            return
 
         try:
             path = await self._make_card(place, day)
@@ -313,6 +457,10 @@ class TravelPostcardPlugin(Star):
         caption = core.caption_for(place, str(self._cfg("caption_template", core.CAPTION_TEMPLATE)))
         if state.get("active"):
             caption = f"第 {day}/{int(state.get('days', 14))} 天 · {place}\n{caption}"
+        self._record_cost(event, state)
+        self._save_state(state)  # 顺手落盘 place_cursor 与用量
+        self._append_diary(today, day, place, caption)
+        self._cleanup_cards()
         yield event.chain_result([
             Comp.Plain(caption),
             Comp.Image.fromFileSystem(str(path)),
@@ -323,83 +471,131 @@ class TravelPostcardPlugin(Star):
     def _char_ref_path(self) -> str:
         """WebUI 上传的角色图优先；没有上传时用 char_ref 路径。"""
         value = self._cfg("char_ref_upload", [])
+        selected = ""
         if isinstance(value, list):
             for item in value:
                 if isinstance(item, dict):
                     item = item.get("path") or item.get("file") or item.get("url") or ""
                 if str(item).strip():
-                    return str(item).strip()
+                    selected = str(item).strip()
         elif isinstance(value, dict):
-            return str(value.get("path") or value.get("file") or value.get("url") or "").strip()
+            selected = str(value.get("path") or value.get("file") or value.get("url") or "").strip()
         elif isinstance(value, str) and value.strip():
-            return value.strip()
-        return str(self._cfg("char_ref", "char-ref/char-front.png") or "").strip()
+            selected = value.strip()
+        if not selected:
+            selected = str(self._cfg("char_ref", "") or "").strip()
+        if not selected:
+            return ""
+        if re.match(r"^https?://", selected, re.I):
+            self.logger.warning("角色参考图填的是 URL（%s），本地无法读取，本次按纯风景出图；请用上传项", selected[:80])
+            return ""
+        path = core.resolve_path(selected, self.plugin_dir)
+        if not path.exists():
+            self.logger.warning("角色参考图不存在（%s），本次按纯风景出图", path)
+            return ""
+        return str(path)
 
     async def _make_card(self, place: str, day: int) -> Path:
-        async with self._lock:
-            ref_dir_path = core.resolve_path(str(self._cfg("ref_dir", "ref-images")), self.plugin_dir)
-            scene_ref = core.find_ref_image(place, ref_dir_path)
-            refs, has_char = core.resolve_refs(
-                place,
-                ref_dir_path,
-                self._char_ref_path(),
-                self.plugin_dir,
-            )
-            has_scene = scene_ref is not None
+        key = f"{place}:{day}"
+        if key in self._inflight:
+            raise RuntimeError("这张正在生成中，等一下再发")
+        self._inflight.add(key)
+        try:
+            async with self._sem:
+                return await self._build_card(place, day)
+        finally:
+            self._inflight.discard(key)
 
-            prompt = core.build_prompt(
+    async def _build_card(self, place: str, day: int) -> Path:
+        ref_dir_path = core.resolve_path(str(self._cfg("ref_dir", "ref-images")), self.plugin_dir)
+        scene = core.find_ref_image(place, ref_dir_path)
+        char = self._char_ref_path()
+        refs: list[Path] = []
+        if scene is not None:
+            refs.append(scene)
+        has_char = bool(char)
+        if has_char:
+            refs.append(Path(char))
+        has_scene = scene is not None
+
+        prompt = core.build_prompt(
+            place,
+            str(self._cfg("who", "")),
+            has_scene,
+            has_char,
+        )
+        stamp = self._now().strftime("%Y%m%d-%H%M%S")
+        out_dir = self.cards_dir / f"{stamp}-{core.safe_filename(place)}"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        raw_path = out_dir / "raw.png"
+
+        api_key = str(self._cfg("api_key", "") or "").strip()
+        await core.generate_image(
+            api_base=str(self._cfg("api_base", "https://api.apiyi.com/v1")),
+            api_key=api_key,
+            model=str(self._cfg("api_model", "gemini-nano-banana-3")),
+            prompt=prompt,
+            refs=refs,
+            size=str(self._cfg("size", "1024x1536")),
+            timeout=float(self._cfg("request_timeout", 180)),
+            mode=str(self._cfg("api_mode", "auto")),
+            thinking_level=str(self._cfg("thinking_level", "minimal")),
+            out_path=raw_path,
+        )
+
+        text = core.caption_for(place, str(self._cfg("caption_template", core.CAPTION_TEMPLATE)))
+        if not self._cfg_bool("pack", True):
+            return raw_path
+        style = str(self._cfg("style", "auto") or "auto").strip()
+        try:
+            return await asyncio.to_thread(
+                core.pack_card,
+                raw_path,
                 place,
+                self._today(),
+                text,
                 str(self._cfg("who", "")),
-                has_scene,
-                has_char,
+                out_dir,
+                self.plugin_dir,
+                str(self._cfg("frame_py", "frame.py")),
+                style,
+                str(self._cfg("python_exec", "")),
+                float(self._cfg("pack_timeout", 90)),
+                style.lower() in {"", "auto"},
             )
-            stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-            out_dir = self.cards_dir / f"{stamp}-{core.safe_filename(place)}"
-            out_dir.mkdir(parents=True, exist_ok=True)
-            raw_path = out_dir / "raw.png"
-
-            api_key = str(self._cfg("api_key", "") or "").strip()
-            await core.generate_image(
-                api_base=str(self._cfg("api_base", "https://api.apiyi.com/v1")),
-                api_key=api_key,
-                model=str(self._cfg("api_model", "gemini-nano-banana-3")),
-                prompt=prompt,
-                refs=refs,
-                size=str(self._cfg("size", "1024x1536")),
-                timeout=float(self._cfg("request_timeout", 360)),
-                mode=str(self._cfg("api_mode", "auto")),
-                thinking_level=str(self._cfg("thinking_level", "minimal")),
-                out_path=raw_path,
-            )
-
-            text = core.caption_for(place, str(self._cfg("caption_template", core.CAPTION_TEMPLATE)))
-            if not self._cfg_bool("pack", True):
-                return raw_path
-            try:
-                return await asyncio.to_thread(
-                    core.pack_card,
-                    raw_path,
-                    place,
-                    date.today(),
-                    text,
-                    str(self._cfg("who", "")),
-                    out_dir,
-                    self.plugin_dir,
-                    str(self._cfg("frame_py", "frame.py")),
-                    str(self._cfg("style", "auto")),
-                    str(self._cfg("python_exec", "")),
-                    float(self._cfg("pack_timeout", 120)),
-                    True,
-                )
-            except Exception:
-                self.logger.exception("frame.py 包装失败，先发明信片原图")
-                return raw_path
+        except Exception:
+            self.logger.exception("frame.py 包装失败，先发明信片原图")
+            return raw_path
 
     @staticmethod
     def _safe_error(e: Exception) -> str:
         text = str(e)
         text = re.sub(r"sk-[A-Za-z0-9_-]{8,}", "sk-***", text)
         return text[:300]
+
+    # ------------------------------------------------------------ 磁盘清理
+
+    def _cleanup_cards(self) -> None:
+        keep_days = max(0, self._cfg_int("keep_days", 30))
+        keep_cards = max(0, self._cfg_int("keep_cards", 200))
+        try:
+            dirs = [p for p in self.cards_dir.iterdir() if p.is_dir()]
+        except Exception:
+            return
+        dirs.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+        cutoff = time.time() - keep_days * 86400 if keep_days else None
+        removed = 0
+        for idx, d in enumerate(dirs):
+            try:
+                too_old = cutoff is not None and d.stat().st_mtime < cutoff
+                too_many = keep_cards and idx >= keep_cards
+                if too_old or too_many:
+                    shutil.rmtree(d, ignore_errors=True)
+                    removed += 1
+            except Exception:
+                continue
+        if removed:
+            self.logger.info("清理了 %s 个过期明信片目录", removed)
 
     # ------------------------------------------------------------ 自动寄片
 
@@ -422,38 +618,82 @@ class TravelPostcardPlugin(Star):
         state = self._load_state()
         if not state.get("active"):
             return
-        today = date.today()
+        today = self._today()
         day = core.day_index(int(state.get("start_day", 0)), today)
         days = int(state.get("days", 14))
         if day > days:
             state["active"] = False
+            state["pending"] = {}
             self._save_state(state)
             self.logger.info("旅行已走完 %s 天，自动停止", days)
             return
-        post_time = self._post_time(state)
-        if datetime.now() < datetime.combine(today, datetime.strptime(post_time, "%H:%M").time()):
+
+        if not self._validate_post_time():
+            return
+        hh, mm = self._parse_post_time(self._post_time(state))
+        if self._now().hour * 60 + self._now().minute < hh * 60 + mm:
             return
         if int(state.get("last_post_day", 0) or 0) >= today.toordinal():
             return
+
+        # 失败退避：同一天连续失败时拉长重试间隔，且当天有次数上限
+        fail = state.get("fail") if isinstance(state.get("fail"), dict) else {}
+        if int(fail.get("day", 0) or 0) == today.toordinal():
+            if float(fail.get("next", 0) or 0) > time.time():
+                return
+            if int(fail.get("count", 0) or 0) >= max(1, self._cfg_int("daily_fail_limit", 5)):
+                return
 
         umo = str(state.get("umo") or self._cfg("target_umo", "") or "").strip()
         if not umo:
             self.logger.warning("自动寄片缺少目标会话 UMO，跳过；请在群里 /旅游 开始 或配置 target_umo")
             return
         place = core.stop_for_day(core.parse_stops(state.get("stops")), day)["name"]
+
+        # 复用已经生成好的图：发送失败只重发，不再调用付费接口
+        pending = state.get("pending") if isinstance(state.get("pending"), dict) else {}
+        path: Path | None = None
+        if int(pending.get("day", 0) or 0) == today.toordinal() and pending.get("path"):
+            cand = Path(str(pending["path"]))
+            if cand.exists():
+                path = cand
+                self.logger.info("复用已生成的明信片：%s", cand.name)
+
+        if path is None:
+            try:
+                path = await self._make_card(place, day)
+            except Exception as e:
+                state["fail"] = self._bump_fail(fail, today)
+                self._save_state(state)
+                self.logger.warning("自动寄片出图失败（今日第 %s 次）：%s", state["fail"]["count"], self._safe_error(e))
+                return
+            state["pending"] = {"day": today.toordinal(), "path": str(path), "place": place}
+            self._save_state(state)
+
+        caption = core.caption_for(place, str(self._cfg("caption_template", core.CAPTION_TEMPLATE)))
+        message = f"第 {day}/{days} 天 · {place}\n{caption}"
         try:
-            path = await self._make_card(place, day)
-            caption = core.caption_for(place, str(self._cfg("caption_template", core.CAPTION_TEMPLATE)))
-            message = f"第 {day}/{days} 天 · {place}\n{caption}"
             chain = MessageChain().message(message).file_image(str(path))
             await self.context.send_message(umo, chain)
-            state["last_post_day"] = today.toordinal()
+        except Exception as e:
+            state["fail"] = self._bump_fail(fail, today)
             self._save_state(state)
-            self._append_diary(today, day, place, caption)
-            self.logger.info("已寄出第 %s 天明信片：%s", day, place)
-        except Exception:
-            self.logger.exception("自动寄片失败，稍后重试")
-            raise
+            self.logger.warning("自动寄片发送失败（今日第 %s 次），图已保留，稍后只重发：%s", state["fail"]["count"], self._safe_error(e))
+            return
+
+        state["last_post_day"] = today.toordinal()
+        state["pending"] = {}
+        state["fail"] = {}
+        self._save_state(state)
+        self._append_diary(today, day, place, caption)
+        self._cleanup_cards()
+        self.logger.info("已寄出第 %s 天明信片：%s", day, place)
+
+    @staticmethod
+    def _bump_fail(fail: dict, today: date) -> dict:
+        count = int(fail.get("count", 0) or 0) + 1 if int(fail.get("day", 0) or 0) == today.toordinal() else 1
+        backoff = min(900, 60 * (5 ** max(0, count - 1)))
+        return {"day": today.toordinal(), "count": count, "next": time.time() + backoff}
 
     def _append_diary(self, today: date, day: int, place: str, text: str) -> None:
         try:

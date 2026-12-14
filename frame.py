@@ -12,6 +12,7 @@ import argparse
 import json
 import os
 import random
+import sys
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
@@ -19,13 +20,16 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 HERE = Path(__file__).resolve().parent
 FONT_DIR = HERE / "fonts"
 
+# 包里自带文楷，任何平台都能落到它；Windows 字体只是可有可无的加分项
+BUNDLED = "LXGWWenKai-Regular.ttf"
 FONT_FALLBACK = {
-    "hand": ["LXGWWenKai-Regular.ttf", r"C:\Windows\Fonts\STKAITI.TTF", r"C:\Windows\Fonts\simkai.ttf"],
-    "sans": ["NotoSansSC-Regular.otf", r"C:\Windows\Fonts\msyh.ttc", r"C:\Windows\Fonts\simhei.ttf"],
-    "serif": ["NotoSerifSC-Regular.otf", r"C:\Windows\Fonts\STSONG.TTF", r"C:\Windows\Fonts\simsun.ttc"],
+    "hand": [BUNDLED, r"C:\Windows\Fonts\STKAITI.TTF", r"C:\Windows\Fonts\simkai.ttf"],
+    "sans": ["NotoSansSC-Regular.otf", "NotoSansSC-Regular.ttf", BUNDLED, r"C:\Windows\Fonts\msyh.ttc", r"C:\Windows\Fonts\simhei.ttf"],
+    "serif": ["NotoSerifSC-Regular.otf", "NotoSerifSC-Regular.ttf", BUNDLED, r"C:\Windows\Fonts\STSONG.TTF", r"C:\Windows\Fonts\simsun.ttc"],
 }
 
 _cache = {}
+_warned = set()
 
 
 def font(role, size):
@@ -42,6 +46,13 @@ def font(role, size):
             except OSError:
                 continue
     if f is None:
+        if role not in _warned:
+            _warned.add(role)
+            print(
+                f"[frame] 警告：没有找到 {role} 可用的中文字体（{FONT_DIR / BUNDLED} 也缺失），"
+                "文字会退化成无法显示中文的默认字体。",
+                file=sys.stderr,
+            )
         f = ImageFont.load_default()
     _cache[key] = f
     return f
@@ -634,6 +645,9 @@ def render(photo_path, place, date, text, sign, style_id, outdir):
     photo = Image.open(photo_path).convert("RGB")
     size = card_size(photo)
     st = STYLES[style_id]
+    # 卡面标题只放地名，压掉换行并限长，避免长文本把版式顶破
+    place = " ".join(str(place or "").split())[:16] or "旅行"
+    text = str(text or "")[:180]
     meta = dict(place=place, date=date, text=text, sign=sign, sign_text=(f"—{sign}" if sign else ""), opt=st["opt"])
     front, back = THEMES[st["family"]]["fn"](photo, meta, size)
     out = Path(outdir) / style_id
