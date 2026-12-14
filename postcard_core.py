@@ -562,6 +562,61 @@ def image_nodes(wf: dict) -> list[str]:
             if isinstance(wf[nid], dict) and "LoadImage" in str(wf[nid].get("class_type", ""))]
 
 
+def parse_loras(value: Any) -> list[tuple[str, float]]:
+    """把 "a.safetensors:0.8, b.safetensors" 解析成 [(名, 强度)]。"""
+    text = str(value or "")
+    items: list[tuple[str, float]] = []
+    for chunk in re.split(r"[,，\n;；]+", text):
+        name = chunk.strip()
+        if not name:
+            continue
+        strength = 1.0
+        m = re.match(r"^(.*?)\s*[:：]\s*([0-9]*\.?[0-9]+)\s*$", name)
+        if m:
+            name = m.group(1).strip()
+            strength = float(m.group(2))
+        if name:
+            items.append((name, strength))
+    return items
+
+
+def _next_ids(wf: dict, count: int) -> list[str]:
+    nums = [int(k) for k in wf if str(k).isdigit()]
+    start = (max(nums) if nums else 0) + 1
+    return [str(start + i) for i in range(count)]
+
+
+def inject_loras(wf: dict, loras: list[tuple[str, float]]) -> list[str]:
+    """在底模加载器后面串 LoraLoaderModelOnly 链，并把下游的 model 连接改到链尾。"""
+    if not loras:
+        return []
+    loader_id = ""
+    for nid in sorted(wf, key=str):
+        node = wf[nid]
+        if not isinstance(node, dict):
+            continue
+        cls = str(node.get("class_type", ""))
+        if "UNETLoader" in cls or "CheckpointLoaderSimple" in cls:
+            loader_id = nid
+            break
+    if not loader_id:
+        raise RuntimeError("工作流里找不到 UNETLoader/CheckpointLoaderSimple，没法插 LoRA")
+    ids = _next_ids(wf, len(loras))
+    prev = loader_id
+    for nid, (name, strength) in zip(ids, loras):
+        wf[nid] = {"class_type": "LoraLoaderModelOnly",
+                   "inputs": {"model": [prev, 0], "lora_name": name, "strength_model": strength}}
+        prev = nid
+    created = set(ids)
+    for nid, node in wf.items():
+        if nid == loader_id or nid in created or not isinstance(node, dict):
+            continue
+        for key, val in (node.get("inputs") or {}).items():
+            if isinstance(val, list) and len(val) == 2 and str(val[0]) == str(loader_id) and val[1] == 0:
+                node["inputs"][key] = [prev, 0]
+    return ids
+
+
 def upload_name(path: Path) -> str:
     """ComfyUI 对非 ASCII 文件名会做百分号编码，这里先换成 ASCII 名。"""
     path = Path(path)
@@ -620,6 +675,7 @@ async def comfy_generate(
     scene_node: str = "",
     scene_ref: Path | None = None,
     char_refs: list[Path] | None = None,
+    loras: list[tuple[str, float]] | None = None,
 ) -> bytes:
     """提交到本地 ComfyUI 出图。参考图会先上传到 ComfyUI 的 input 目录。
 
@@ -636,6 +692,7 @@ async def comfy_generate(
     if not base:
         raise RuntimeError("没有填写 ComfyUI 地址（comfy_url）")
     wf = load_workflow(workflow_path)
+    inject_loras(wf, list(loras or []))
     inject_prompt(wf, prompt, prompt_node)
 
     legacy = [Path(p) for p in (refs or []) if p and Path(p).exists()]

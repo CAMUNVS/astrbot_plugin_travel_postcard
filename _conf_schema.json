@@ -404,5 +404,11 @@
     "description": "ComfyUI 出图超时（秒）",
     "default": 300,
     "hint": "本地显卡慢就调大，比如 600。"
+  },
+  "comfy_loras": {
+    "type": "text",
+    "description": "ComfyUI 额外挂的 LoRA",
+    "default": "",
+    "hint": "一行一条或逗号分隔，可带强度：moss\\角色\\摇篮园.safetensors:0.9, moss\\画风\\xx.safetensors:0.6。插件会自动串到 UNETLoader 后面，工作流里原本的 LoRA 保留不动。"
   }
 }

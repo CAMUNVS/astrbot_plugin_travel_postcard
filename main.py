@@ -683,6 +683,7 @@ class TravelPostcardPlugin(Star):
                 scene_node=str(self._cfg("comfy_scene_node", "") or ""),
                 scene_ref=scene,
                 char_refs=[Path(char)] if char else [],
+                loras=core.parse_loras(self._cfg("comfy_loras", "")),
             )
         else:
             preset = core.resolve_preset(str(self._cfg("api_preset", "") or ""))

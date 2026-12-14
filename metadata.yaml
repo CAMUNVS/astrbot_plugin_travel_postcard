@@ -1,7 +1,7 @@
 name: astrbot_plugin_travel_postcard
 display_name: 摇篮园的旅行日记
 author: yoranen
-version: "0.2.6"
+version: "0.2.7"
 desc: |
   旅行模式 + 自定义角色明信片。发送 /旅游 开始 后，每天定时把一张由 Nano Banana 3
   生成、自动包装成正反面的旅行明信片寄到当前会话；也可以用 /明信片 [地点] 随手寄一张。
