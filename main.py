@@ -655,6 +655,7 @@ class TravelPostcardPlugin(Star):
             str(self._cfg("who", "")),
             has_scene,
             has_char,
+            str(self._cfg("art_style", "") or ""),
         )
         stamp = self._now().strftime("%Y%m%d-%H%M%S")
         out_dir = self.cards_dir / f"{stamp}-{core.safe_filename(place)}"

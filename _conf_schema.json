@@ -178,6 +178,12 @@
     "description": "景点参考图目录",
     "default": "ref-images"
   },
+  "art_style": {
+    "type": "text",
+    "description": "画风要求（有人物时生效）",
+    "default": "",
+    "hint": "留空用内置默认：日系二次元插画、清晰线稿平涂、不要写实照片质感。想换画风就填自己的描述，例如“水彩绘本风，柔和晕染，不要写实”。"
+  },
   "caption_template": {
     "type": "text",
     "description": "明信片文案模板",
