@@ -293,7 +293,60 @@ class TravelPostcardPlugin(Star):
     def _caption_template(self) -> str:
         return str(self._cfg("caption_template", core.CAPTION_TEMPLATE))
 
-    async def _llm_caption(self, place: str, day: int) -> str:
+    async def _persona_prompt(self, umo: str | None) -> str:
+        """当前会话绑定的人格设定；取不到返回空串。"""
+        if not self._cfg_bool("caption_persona", True) or not umo:
+            return ""
+        pm = getattr(self.context, "persona_manager", None)
+        if pm is None:
+            return ""
+        try:
+            persona = await pm.get_default_persona_v3(umo)
+        except Exception:
+            return ""
+        if isinstance(persona, dict):
+            text = str(persona.get("prompt") or persona.get("system_prompt") or "")
+        else:
+            text = str(getattr(persona, "system_prompt", "") or "")
+        text = text.strip()
+        return text[:1500]
+
+    async def _recent_contexts(self, umo: str | None) -> list[dict]:
+        """取会话最近若干条消息，供文案参考；失败返回空列表。"""
+        limit = max(0, self._cfg_int("caption_context_messages", 0))
+        if limit <= 0 or not umo:
+            return []
+        cm = getattr(self.context, "conversation_manager", None)
+        if cm is None:
+            return []
+        try:
+            cid = await cm.get_curr_conversation_id(umo)
+            if not cid:
+                return []
+            conv = await cm.get_conversation(umo, cid)
+            hist = json.loads(getattr(conv, "history", "") or "[]")
+        except Exception:
+            return []
+        if not isinstance(hist, list):
+            return []
+        max_chars = max(60, self._cfg_int("caption_context_max_chars", 400))
+        out: list[dict] = []
+        for item in hist:
+            if not isinstance(item, dict):
+                continue
+            role = item.get("role")
+            content = item.get("content")
+            if role not in {"user", "assistant"} or not isinstance(content, str):
+                continue
+            content = content.strip()
+            if not content:
+                continue
+            if len(content) > max_chars:
+                content = content[:max_chars] + "…"
+            out.append({"role": role, "content": content})
+        return out[-limit:]
+
+    async def _llm_caption(self, place: str, day: int, umo: str | None = None) -> str:
         """让 AstrBot 当前对话模型写正文；任何异常都返回空串走模板。"""
         if not self._cfg_bool("caption_llm", True):
             return ""
@@ -320,9 +373,13 @@ class TravelPostcardPlugin(Star):
         except Exception:
             prompt = f"地点：{place}\n请写这张明信片的正文。"
         timeout = max(5.0, float(self._cfg_int("caption_llm_timeout", 20)))
+        persona = await self._persona_prompt(umo)
+        if persona:
+            system = f"你的角色设定：\n{persona}\n\n{system}"
+        contexts = await self._recent_contexts(umo)
         try:
             resp = await asyncio.wait_for(
-                provider.text_chat(prompt=prompt, system_prompt=system, contexts=[]),
+                provider.text_chat(prompt=prompt, system_prompt=system, contexts=contexts or []),
                 timeout=timeout,
             )
             text = str(getattr(resp, "completion_text", "") or "").strip()
@@ -336,14 +393,14 @@ class TravelPostcardPlugin(Star):
             text = text[:120].rstrip("，。、 ") + "。"
         return text
 
-    async def _caption(self, place: str, day: int) -> str:
+    async def _caption(self, place: str, day: int, umo: str | None = None) -> str:
         key = f"{self._today().isoformat()}|{place}|{day}"
         cached = self._caption_cache.get(key)
         if cached:
             return cached
         text = ""
         try:
-            text = await self._llm_caption(place, day)
+            text = await self._llm_caption(place, day, umo)
         except Exception:
             text = ""
         if not text:
@@ -523,13 +580,13 @@ class TravelPostcardPlugin(Star):
             return
 
         try:
-            path = await self._make_card(place, day)
+            path = await self._make_card(place, day, getattr(event, 'unified_msg_origin', None))
         except Exception as e:
             self.logger.exception("明信片生成失败")
             yield event.plain_result(f"明信片生成失败：{self._safe_error(e)}")
             return
 
-        caption = await self._caption(place, day)
+        caption = await self._caption(place, day, event.unified_msg_origin)
         if state.get("active"):
             caption = f"第 {day}/{int(state.get('days', 14))} 天 · {place}\n{caption}"
         self._record_cost(event, state)
@@ -570,18 +627,18 @@ class TravelPostcardPlugin(Star):
             return ""
         return str(path)
 
-    async def _make_card(self, place: str, day: int) -> Path:
+    async def _make_card(self, place: str, day: int, umo: str | None = None) -> Path:
         key = f"{place}:{day}"
         if key in self._inflight:
             raise RuntimeError("这张正在生成中，等一下再发")
         self._inflight.add(key)
         try:
             async with self._sem:
-                return await self._build_card(place, day)
+                return await self._build_card(place, day, umo)
         finally:
             self._inflight.discard(key)
 
-    async def _build_card(self, place: str, day: int) -> Path:
+    async def _build_card(self, place: str, day: int, umo: str | None = None) -> Path:
         ref_dir_path = core.resolve_path(str(self._cfg("ref_dir", "ref-images")), self.plugin_dir)
         scene = core.find_ref_image(place, ref_dir_path)
         char = self._char_ref_path()
@@ -618,7 +675,7 @@ class TravelPostcardPlugin(Star):
             out_path=raw_path,
         )
 
-        text = await self._caption(place, day)
+        text = await self._caption(place, day, umo)
         if not self._cfg_bool("pack", True):
             return raw_path
         style = str(self._cfg("style", "auto") or "auto").strip()
@@ -736,7 +793,7 @@ class TravelPostcardPlugin(Star):
 
         if path is None:
             try:
-                path = await self._make_card(place, day)
+                path = await self._make_card(place, day, umo)
             except Exception as e:
                 state["fail"] = self._bump_fail(fail, today)
                 self._save_state(state)
@@ -745,7 +802,7 @@ class TravelPostcardPlugin(Star):
             state["pending"] = {"day": today.toordinal(), "path": str(path), "place": place}
             self._save_state(state)
 
-        caption = await self._caption(place, day)
+        caption = await self._caption(place, day, umo)
         message = f"第 {day}/{days} 天 · {place}\n{caption}"
         try:
             chain = MessageChain().message(message).file_image(str(path))

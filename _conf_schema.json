@@ -208,6 +208,24 @@
     "default": 20,
     "hint": "超时就回退模板，不影响出图。"
   },
+  "caption_persona": {
+    "type": "bool",
+    "description": "文案继承当前会话人格",
+    "default": true,
+    "hint": "打开后把 AstrBot 里当前会话绑定的人格设定附加进文案提示词，口吻跟着人格走；取不到人格时忽略。"
+  },
+  "caption_context_messages": {
+    "type": "int",
+    "description": "文案参考最近消息条数",
+    "default": 0,
+    "hint": "0 表示不读会话历史。大于 0 时把该会话最近这么多条消息一起交给模型；记忆类插件如果会把记忆写进会话上下文，这样就能被读到。"
+  },
+  "caption_context_max_chars": {
+    "type": "int",
+    "description": "单条历史消息截断长度",
+    "default": 400,
+    "hint": "防止历史太长把提示词顶爆。"
+  },
   "api_mode": {
     "type": "string",
     "description": "生图接口模式",
