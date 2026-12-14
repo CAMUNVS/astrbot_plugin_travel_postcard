@@ -20,6 +20,7 @@ import random
 import re
 import subprocess
 import sys
+import time
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -358,6 +359,41 @@ def extract_openai_image(payload: dict) -> bytes | None:
     return None
 
 
+# ---------------------------------------------------------------- 后端预设
+
+PRESETS: dict[str, dict[str, str]] = {
+    "nb3": {
+        "label": "Nano Banana 3（API易 / Gemini 原生）",
+        "api_base": "https://api.apiyi.com/v1",
+        "api_model": "gemini-nano-banana-3",
+        "api_mode": "gemini",
+    },
+    "seedream-4": {
+        "label": "Seedream 4.0（火山方舟）",
+        "api_base": "https://ark.cn-beijing.volces.com/api/v3",
+        "api_model": "doubao-seedream-4-0-250828",
+        "api_mode": "openai",
+        "size": "2048x2048",
+    },
+    "gpt-image-1": {
+        "label": "GPT-Image-1（OpenAI）",
+        "api_base": "https://api.openai.com/v1",
+        "api_model": "gpt-image-1",
+        "api_mode": "openai",
+    },
+}
+
+PRESET_HELP = "、".join(f"{k}={v['label']}" for k, v in PRESETS.items())
+
+
+def resolve_preset(name: str) -> dict[str, str] | None:
+    """按名字取云端预设；空/自定义返回 None（走手填配置）。"""
+    key = str(name or "").strip().lower()
+    if not key or key in {"custom", "自定义", "none"}:
+        return None
+    return PRESETS.get(key)
+
+
 def supports_thinking(model: str) -> bool:
     """哪些模型支持 thinkingLevel；Pro/第一代不调，避免传了报错或无意义。"""
     m = str(model or "").lower()
@@ -469,6 +505,153 @@ async def generate_image(
 
     if not data:
         raise RuntimeError("生图 API 没有返回图片数据（可能是额度/分组/模型不可用）")
+    if out_path is not None:
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_bytes(data)
+    return data
+
+
+# ---------------------------------------------------------------- 本地 ComfyUI
+
+def load_workflow(path: Path) -> dict:
+    """读 API 格式工作流（ComfyUI 的「保存(API)」导出）。"""
+    try:
+        text = Path(path).read_text(encoding="utf-8-sig")
+    except FileNotFoundError:
+        raise RuntimeError(f"找不到 ComfyUI 工作流文件：{path}")
+    try:
+        wf = json.loads(text)
+    except Exception as e:
+        raise RuntimeError(f"工作流不是合法 JSON：{e}")
+    if not isinstance(wf, dict) or not wf:
+        raise RuntimeError("工作流内容为空，需要用「保存(API格式)」导出的 JSON")
+    return wf
+
+
+def _split_node_ref(ref: str) -> tuple[str, str]:
+    text = str(ref or "").strip()
+    if ":" in text:
+        node, field = text.split(":", 1)
+        return node.strip(), field.strip()
+    return text, ""
+
+
+def inject_prompt(wf: dict, prompt: str, prompt_node: str = "") -> str:
+    """把提示词写进工作流，返回实际写入的节点 id。"""
+    node_id, field = _split_node_ref(prompt_node)
+    if node_id:
+        node = wf.get(node_id)
+        if not isinstance(node, dict):
+            raise RuntimeError(f"工作流里没有节点 {node_id}")
+        inputs = node.setdefault("inputs", {})
+        inputs[field or "text"] = prompt
+        return node_id
+    for nid in sorted(wf, key=str):
+        node = wf[nid]
+        if not isinstance(node, dict):
+            continue
+        if "CLIPTextEncode" in str(node.get("class_type", "")):
+            node.setdefault("inputs", {})["text"] = prompt
+            return nid
+    raise RuntimeError("工作流里没找到 CLIPTextEncode 节点，请用 comfy_prompt_node 指定（如 6:text）")
+
+
+def image_nodes(wf: dict) -> list[str]:
+    return [nid for nid in sorted(wf, key=str)
+            if isinstance(wf[nid], dict) and "LoadImage" in str(wf[nid].get("class_type", ""))]
+
+
+async def comfy_generate(
+    comfy_url: str,
+    workflow_path: Path,
+    prompt: str,
+    refs: list[Path] | None = None,
+    out_path: Path | None = None,
+    timeout: float = 300.0,
+    prompt_node: str = "",
+    image_node: str = "",
+) -> bytes:
+    """提交到本地 ComfyUI 出图。参考图会先上传到 ComfyUI 的 input 目录。"""
+    try:
+        import aiohttp
+    except Exception as e:  # pragma: no cover
+        raise RuntimeError("缺少 aiohttp，请安装 requirements.txt") from e
+
+    base = str(comfy_url or "").strip().rstrip("/")
+    if not base:
+        raise RuntimeError("没有填写 ComfyUI 地址（comfy_url）")
+    wf = load_workflow(workflow_path)
+    inject_prompt(wf, prompt, prompt_node)
+
+    refs = [Path(p) for p in (refs or []) if p and Path(p).exists()]
+    nodes = [image_node] if str(image_node or "").strip() else image_nodes(wf)
+    if refs and not nodes:
+        raise RuntimeError("工作流里没有 LoadImage 节点，无法带角色参考图")
+
+    upload_timeout = aiohttp.ClientTimeout(total=max(60.0, min(timeout, 300.0)))
+    async with aiohttp.ClientSession(timeout=upload_timeout) as session:
+        for ref, nid in zip(refs, nodes):
+            form = aiohttp.FormData()
+            form.add_field("image", ref.read_bytes(), filename=ref.name,
+                           content_type=_mime_for(ref))
+            form.add_field("overwrite", "true")
+            async with session.post(f"{base}/upload/image", data=form) as resp:
+                text = await resp.text()
+                if resp.status >= 400:
+                    raise RuntimeError(f"ComfyUI 上传参考图 HTTP {resp.status}: {text[:200]}")
+                try:
+                    info = json.loads(text)
+                except Exception:
+                    raise RuntimeError(f"ComfyUI 上传参考图返回非 JSON: {text[:200]}")
+            name = info.get("name") or ref.name
+            sub = info.get("subfolder") or ""
+            wf[nid].setdefault("inputs", {})["image"] = f"{sub}/{name}" if sub else name
+
+        payload = {"prompt": wf, "client_id": f"travel-postcard-{int(time.time())}"}
+        async with session.post(f"{base}/prompt", json=payload) as resp:
+            text = await resp.text()
+            if resp.status >= 400:
+                raise RuntimeError(f"ComfyUI 提交失败 HTTP {resp.status}: {text[:300]}")
+            try:
+                pid = json.loads(text)["prompt_id"]
+            except Exception:
+                raise RuntimeError(f"ComfyUI 没有返回 prompt_id: {text[:200]}")
+
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        images: list[dict] = []
+        while loop.time() < deadline:
+            async with session.get(f"{base}/history/{pid}") as resp:
+                if resp.status < 400:
+                    try:
+                        hist = json.loads(await resp.text())
+                    except Exception:
+                        hist = {}
+                    entry = hist.get(pid) or {}
+                    status = entry.get("status") or {}
+                    if status.get("status_str") == "error":
+                        raise RuntimeError("ComfyUI 执行出错，去看 ComfyUI 控制台的报错")
+                    for out in (entry.get("outputs") or {}).values():
+                        images.extend(out.get("images") or [])
+                    if images:
+                        break
+            await asyncio.sleep(1.5)
+        if not images:
+            raise RuntimeError(f"ComfyUI 在 {int(timeout)} 秒内没有出图")
+
+        img = images[0]
+        params = {
+            "filename": img.get("filename", ""),
+            "subfolder": img.get("subfolder", ""),
+            "type": img.get("type", "output"),
+        }
+        async with session.get(f"{base}/view", params=params) as resp:
+            if resp.status >= 400:
+                raise RuntimeError(f"下载 ComfyUI 图片 HTTP {resp.status}")
+            data = await resp.read()
+
+    if not data:
+        raise RuntimeError("ComfyUI 返回的图片是空的")
     if out_path is not None:
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_bytes(data)

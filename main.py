@@ -670,19 +670,42 @@ class TravelPostcardPlugin(Star):
         out_dir.mkdir(parents=True, exist_ok=True)
         raw_path = out_dir / "raw.png"
 
-        api_key = str(self._cfg("api_key", "") or "").strip()
-        await core.generate_image(
-            api_base=str(self._cfg("api_base", "https://api.apiyi.com/v1")),
-            api_key=api_key,
-            model=str(self._cfg("api_model", "gemini-nano-banana-3")),
-            prompt=prompt,
-            refs=refs,
-            size=str(self._cfg("size", "1024x1536")),
-            timeout=float(self._cfg("request_timeout", 180)),
-            mode=str(self._cfg("api_mode", "auto")),
-            thinking_level=str(self._cfg("thinking_level", "minimal")),
-            out_path=raw_path,
-        )
+        backend = str(self._cfg("backend", "cloud") or "cloud").strip().lower()
+        if backend in {"comfy", "comfyui", "local"}:
+            await core.comfy_generate(
+                comfy_url=str(self._cfg("comfy_url", "http://127.0.0.1:8188")),
+                workflow_path=core.resolve_path(str(self._cfg("comfy_workflow", "")), self.plugin_dir),
+                prompt=prompt,
+                refs=refs,
+                out_path=raw_path,
+                timeout=float(self._cfg("comfy_timeout", 300)),
+                prompt_node=str(self._cfg("comfy_prompt_node", "") or ""),
+                image_node=str(self._cfg("comfy_image_node", "") or ""),
+            )
+        else:
+            preset = core.resolve_preset(str(self._cfg("api_preset", "") or ""))
+            api_base = str(self._cfg("api_base", "https://api.apiyi.com/v1"))
+            api_model = str(self._cfg("api_model", "gemini-nano-banana-3"))
+            api_mode = str(self._cfg("api_mode", "auto"))
+            size = str(self._cfg("size", "1024x1536"))
+            if preset:
+                api_base = preset["api_base"]
+                api_model = preset["api_model"]
+                api_mode = preset["api_mode"]
+                size = preset.get("size") or size
+            api_key = str(self._cfg("api_key", "") or "").strip()
+            await core.generate_image(
+                api_base=api_base,
+                api_key=api_key,
+                model=api_model,
+                prompt=prompt,
+                refs=refs,
+                size=size,
+                timeout=float(self._cfg("request_timeout", 180)),
+                mode=api_mode,
+                thinking_level=str(self._cfg("thinking_level", "minimal")),
+                out_path=raw_path,
+            )
 
         text = await self._caption(place, day, umo)
         if not self._cfg_bool("pack", True):

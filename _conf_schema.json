@@ -232,6 +232,38 @@
     "default": 400,
     "hint": "防止历史太长把提示词顶爆。"
   },
+  "backend": {
+    "type": "string",
+    "description": "出图后端",
+    "default": "cloud",
+    "options": [
+      "cloud",
+      "comfy"
+    ],
+    "labels": [
+      "云端 API",
+      "本地 ComfyUI"
+    ],
+    "hint": "cloud 走第三方 API；comfy 提交到你本地 ComfyUI（需要下面填工作流）。"
+  },
+  "api_preset": {
+    "type": "string",
+    "description": "云端预设",
+    "default": "nb3",
+    "options": [
+      "",
+      "nb3",
+      "seedream-4",
+      "gpt-image-1"
+    ],
+    "labels": [
+      "自定义（用下面的 api_base/api_model）",
+      "Nano Banana 3（API易）",
+      "Seedream 4.0（火山方舟）",
+      "GPT-Image-1（OpenAI）"
+    ],
+    "hint": "选中心预设后自动套用地址和模型，api_base/api_model/api_mode 会被覆盖；选自定义才用手填值。用 Seedream/GPT 需要你自己有对应平台的 key。"
+  },
   "api_mode": {
     "type": "string",
     "description": "生图接口模式",
@@ -336,5 +368,35 @@
     "description": "旧旅行状态导入路径",
     "default": "",
     "hint": "可选；兼容旧版 vacation-state.json，首次加载且本地没有进行中旅行时会导入。"
+  },
+  "comfy_url": {
+    "type": "string",
+    "description": "ComfyUI 地址",
+    "default": "http://127.0.0.1:8188",
+    "hint": "后端选 comfy 时生效，例如 http://127.0.0.1:8188。"
+  },
+  "comfy_workflow": {
+    "type": "string",
+    "description": "ComfyUI 工作流文件",
+    "default": "",
+    "hint": "填 ComfyUI 里「保存(API 格式)」导出的 JSON，相对插件目录或绝对路径。要求工作流里有 CLIPTextEncode 节点写提示词，带角色时需要 LoadImage 节点。"
+  },
+  "comfy_prompt_node": {
+    "type": "string",
+    "description": "提示词节点（可留空）",
+    "default": "",
+    "hint": "留空自动找第一个 CLIPTextEncode；多个时写 节点id:字段，例如 6:text。"
+  },
+  "comfy_image_node": {
+    "type": "string",
+    "description": "参考图节点（可留空）",
+    "default": "",
+    "hint": "留空自动用所有 LoadImage 节点；想指定就写节点 id。"
+  },
+  "comfy_timeout": {
+    "type": "int",
+    "description": "ComfyUI 出图超时（秒）",
+    "default": 300,
+    "hint": "本地显卡慢就调大，比如 600。"
   }
 }
