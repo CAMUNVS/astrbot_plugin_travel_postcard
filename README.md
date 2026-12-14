@@ -1,0 +1,73 @@
+# 摇篮园的旅行日记（AstrBot 插件）
+
+旅行模式 + 自定义角色明信片。发送 `/旅游 开始` 后，每天定时把一张旅行明信片寄到当前会话；也可以随时用 `/明信片 [地点]` 手动寄一张。
+
+插件不预设角色名，也不附带角色参考图。默认生成纯风景明信片；上传自己的角色图后，才会把角色放进风景里。
+
+## 功能
+
+- `/旅游 开始 [天数]`：开始旅行，默认 14 天；站点按 `stops` 顺序轮换。
+- `/旅游 状态`：查看第几天、当前站、今天寄没寄。
+- `/旅游 改 14`：修改总天数。
+- `/旅游 结束`：提前收尾。
+- `/明信片 [地点]`：手动生成一张；不带地点时，旅行中用当前站，非旅行状态从 `places` 轮换。
+- 自动寄片：旅行中每天 `post_time`（默认 21:30）发到 `/旅游 开始` 所在会话；如果配置了 `target_umo` 则优先用它。
+- 明信片会自动调用 `frame.py` 合成正反面，正反面一起发。
+
+## 安装
+
+1. 把整个 `astrbot_plugin_travel_postcard` 文件夹放进 AstrBot 的 `data/plugins/`。
+2. 安装依赖（或在 AstrBot 插件页点安装依赖）：
+
+```bash
+pip install -r requirements.txt
+```
+
+3. 在 AstrBot WebUI → 插件 → 摇篮园的旅行日记 → 配置，至少填写：
+   - `api_key`：生图服务的 key（不要提交到公开仓库）。
+   - `api_base`：默认 `https://api.apiyi.com/v1`；也可以换成兼容的 OpenAI/Gemini 生图接口。
+   - `api_model`：默认 `gemini-nano-banana-3`。
+4. 重载插件，在群里或私聊发 `/旅游 开始`。
+
+## 配置要点
+
+- `enabled`：总开关。
+- `cmd_enabled`：单独控制手动 `/明信片`，自动寄片不受影响。
+- `daily`：自动寄片开关。
+- `pack`：是否调用 `frame.py` 合成正反面；关闭只发原图。
+- `python_exec`：留空使用 AstrBot 自带的 Python（推荐）；只有需要指定外部解释器时才填绝对路径。
+- `who`：角色名，默认留空。留空时不写具体名字，只按参考图保持角色外观；不会预设任何角色名。
+- `char_ref_upload`：WebUI 里直接上传角色正面图或三视图；上传后优先使用它。三视图也能用，但正面单图通常更稳。
+- `char_ref`：角色参考图路径，默认留空；留空就是纯风景明信片。一般用上面的上传项即可。
+- `ref_dir`：景点参考图目录，默认 `ref-images`；可选，把自己拍的/有授权的景点图放进去，文件名与地点名尽量一致。
+- `allowed_group_ids`：留空不限制；填群号则只在这些群响应，私聊不受限制。
+- `target_umo`：固定自动寄片的目标会话；留空则发到 `/旅游 开始` 所在会话。
+- `legacy_state_path`：可选，兼容旧版 `vacation-state.json`，首次加载且本地没有进行中旅行时会导入。
+
+## 目录
+
+```
+astrbot_plugin_travel_postcard/
+├── main.py                 # AstrBot 命令与调度
+├── postcard_core.py        # 出图/选点/包装/状态核心
+├── frame.py                # 正反面包装
+├── fonts/                  # 包装字体（LXGW WenKai 子集，OFL）
+├── logo.png                # 插件图标
+├── _conf_schema.json       # WebUI 配置
+├── metadata.yaml
+├── requirements.txt
+└── README.md
+```
+
+运行数据写到 `data/plugin_data/astrbot_plugin_travel_postcard/`：`state.json`、`diary.jsonl`、`cards/`。
+
+`ref-images/` 和 `char-ref/` 不随插件附带，按需自行创建。
+
+## 注意
+
+- 自动寄片依赖 AstrBot 运行中；停机那天不会补寄，恢复后只寄当天这一张。
+- 同一时间只建议一个机器人实例跑旅行，避免重复发。
+- QQ 空间图文没有做；当前只发群/会话。
+- 机器人自己发的消息不会触发插件；测试请用另一个账号发命令。
+- 字体使用 LXGW WenKai 的 OFL 子集，许可证见 `fonts/FONT-LICENSE.txt`。
+- 生图 API 的 key 只放在本机 AstrBot 配置里，不要写进插件源码或提交到仓库。

@@ -1,0 +1,244 @@
+{
+  "enabled": {
+    "type": "bool",
+    "description": "启用旅行明信片",
+    "default": true,
+    "hint": "总开关；关闭后 /旅游 与 /明信片 都只回复未启用。"
+  },
+  "cmd_enabled": {
+    "type": "bool",
+    "description": "启用手动 /明信片 命令",
+    "default": true,
+    "hint": "关闭后仍可自动寄片，只是不能手动发 /明信片。"
+  },
+  "daily": {
+    "type": "bool",
+    "description": "启用每天自动寄片",
+    "default": true,
+    "hint": "旅行进行中，每天到达 post_time 后寄一张到 target_umo 或 /旅游 开始时记录的会话。"
+  },
+  "default_days": {
+    "type": "int",
+    "description": "默认旅行天数",
+    "default": 14
+  },
+  "post_time": {
+    "type": "string",
+    "description": "每天寄片时间",
+    "default": "21:30",
+    "hint": "24 小时制 HH:MM，例如 21:30。"
+  },
+  "target_umo": {
+    "type": "string",
+    "description": "自动寄片目标会话",
+    "default": "",
+    "_special": "umo",
+    "hint": "留空则使用 /旅游 开始 时所在会话；建议在目标群里发 /旅游 开始，或在这里选择该群。"
+  },
+  "allowed_group_ids": {
+    "type": "list",
+    "description": "允许使用的群号",
+    "default": [],
+    "hint": "留空表示不限制；填群号则只在这些群响应。私聊不受限制。"
+  },
+  "stops": {
+    "type": "template_list",
+    "description": "旅行站点",
+    "default": [
+      {
+        "__template_key": "stop",
+        "name": "霍比特人村",
+        "days": 3
+      },
+      {
+        "__template_key": "stop",
+        "name": "罗托鲁瓦",
+        "days": 3
+      },
+      {
+        "__template_key": "stop",
+        "name": "新西兰米尔福德峡湾",
+        "days": 3
+      },
+      {
+        "__template_key": "stop",
+        "name": "特卡波湖",
+        "days": 3
+      },
+      {
+        "__template_key": "stop",
+        "name": "新西兰皇后镇",
+        "days": 2
+      }
+    ],
+    "templates": {
+      "stop": {
+        "name": "站点",
+        "display_item": "name",
+        "items": {
+          "name": {
+            "type": "string",
+            "description": "地点名",
+            "default": ""
+          },
+          "days": {
+            "type": "int",
+            "description": "停留天数",
+            "default": 3
+          }
+        }
+      }
+    }
+  },
+  "places": {
+    "type": "list",
+    "description": "手动明信片地点池",
+    "default": [
+      "圣托里尼",
+      "京都伏见稻荷",
+      "镰仓高校前",
+      "维克黑沙滩",
+      "蒙马特高地",
+      "下北泽",
+      "新西兰皇后镇",
+      "少女峰",
+      "威尼斯",
+      "里斯本"
+    ],
+    "hint": "旅行中不带地点时优先用当前站；非旅行状态从这里轮换。"
+  },
+  "who": {
+    "type": "string",
+    "description": "角色名（可选）",
+    "default": "",
+    "hint": "留空时不写具体名字，只按参考图保持角色外观；也可以填自己角色的名字。"
+  },
+  "char_ref": {
+    "type": "string",
+    "description": "角色参考图",
+    "default": "",
+    "hint": "相对插件目录或绝对路径；留空则生成纯风景明信片。建议直接用下面的上传项。"
+  },
+  "char_ref_upload": {
+    "type": "file",
+    "description": "上传角色三视图参考",
+    "default": [],
+    "file_types": [
+      "png",
+      "jpg",
+      "jpeg",
+      "webp"
+    ],
+    "hint": "从本地上传角色三视图或正面单图；上传后优先于 char_ref 路径。三视图也能用，但正面单图通常更稳。"
+  },
+  "ref_dir": {
+    "type": "string",
+    "description": "景点参考图目录",
+    "default": "ref-images"
+  },
+  "caption_template": {
+    "type": "text",
+    "description": "明信片文案模板",
+    "default": "今天在{place}，把这一天的风和光寄给你。",
+    "hint": "支持 {place} 占位符。"
+  },
+  "api_mode": {
+    "type": "string",
+    "description": "生图接口模式",
+    "default": "auto",
+    "options": [
+      "auto",
+      "gemini",
+      "openai"
+    ],
+    "labels": [
+      "自动判断",
+      "Gemini 原生",
+      "OpenAI 兼容"
+    ],
+    "subtitles": [
+      "API易 + gemini-* 自动走原生接口",
+      "强制 /v1beta/models/{model}:generateContent",
+      "强制 /v1/images/generations"
+    ]
+  },
+  "api_base": {
+    "type": "string",
+    "description": "生图 API 地址",
+    "default": "https://api.apiyi.com/v1"
+  },
+  "api_model": {
+    "type": "string",
+    "description": "生图模型名",
+    "default": "gemini-nano-banana-3"
+  },
+  "api_key": {
+    "type": "string",
+    "description": "生图 API Key",
+    "default": "",
+    "secret": true
+  },
+  "thinking_level": {
+    "type": "string",
+    "description": "思考等级",
+    "default": "minimal",
+    "options": [
+      "minimal",
+      "medium",
+      "high",
+      "default"
+    ],
+    "labels": [
+      "最省（minimal）",
+      "中等（medium）",
+      "高（high）",
+      "模型默认"
+    ],
+    "subtitles": [
+      "减少思考 token，明信片通常够用",
+      "默认平衡档",
+      "复杂构图更稳，账单更高",
+      "不传 thinkingConfig"
+    ],
+    "hint": "仅对 Nano Banana 3 / 3.1 Flash 系列生效；Pro 和第一代不传。"
+  },
+  "size": {
+    "type": "string",
+    "description": "出图尺寸",
+    "default": "1024x1536",
+    "hint": "竖版 2:3；API易 NB3 支持 1K/2K/4K。"
+  },
+  "request_timeout": {
+    "type": "int",
+    "description": "生图超时（秒）",
+    "default": 360
+  },
+  "pack": {
+    "type": "bool",
+    "description": "自动包装正反面",
+    "default": true,
+    "hint": "关闭后只发单张原图。"
+  },
+  "frame_py": {
+    "type": "string",
+    "description": "frame.py 路径",
+    "default": "frame.py"
+  },
+  "python_exec": {
+    "type": "string",
+    "description": "Python 可执行文件",
+    "default": "",
+    "hint": "留空使用 AstrBot 自带的 Python（推荐）；只有需要指定外部解释器时才填写绝对路径。"
+  },
+  "pack_timeout": {
+    "type": "int",
+    "description": "包装超时（秒）",
+    "default": 120
+  },
+  "legacy_state_path": {
+    "type": "string",
+    "description": "旧旅行状态导入路径",
+    "default": "",
+    "hint": "可选；兼容旧版 vacation-state.json，首次加载且本地没有进行中旅行时会导入。"
+  }
+}
